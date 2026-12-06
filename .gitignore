@@ -5,3 +5,5 @@ npm-debug.log*
 preview_*.png
 shot_*.png
 tik2mp4.zip
+dist/
+.wrangler/

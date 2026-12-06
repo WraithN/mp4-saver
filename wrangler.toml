@@ -1,0 +1,28 @@
+name = "tik2mp4"
+main = "src/worker.js"
+compatibility_date = "2026-12-06"
+compatibility_flags = ["nodejs_compat"]
+
+account_id = "fb38aa3e01c30d914f672bd71bc2c808"
+
+routes = [
+  { pattern = "www.tik2mp4.com/*", zone_name = "tik2mp4.com" }
+]
+
+[vars]
+UPSTREAM_API = "https://www.tikwm.com/api/"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[durable_objects.bindings]]
+name = "STATE"
+class_name = "Tik2mp4State"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Tik2mp4State"]
+
