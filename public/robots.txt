@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+# Conteúdo duplicado / parâmetros de busca não devem ser indexados
+Disallow: /*?url=
+Disallow: /*?utm_
+
+Sitemap: https://tik2mp4.com/sitemap.xml

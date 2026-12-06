@@ -1,0 +1,7 @@
+node_modules/
+npm-debug.log*
+.env
+.DS_Store
+preview_*.png
+shot_*.png
+tik2mp4.zip
