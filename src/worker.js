@@ -28,6 +28,11 @@ const LEGACY_REDIRECTS = {
   '/pt/salvar-video-tiktok/': '/pt/salvar-video-tiktok',
   '/pt/download-tiktok-mp3/': '/pt/download-tiktok-mp3',
   '/index.html': '/',
+  // Assets 走干净链接，显式带上 .html 会 404，这里补 301 保住老外链
+  '/pt/salvar-video-tiktok.html': '/pt/salvar-video-tiktok',
+  '/pt/download-tiktok-mp3.html': '/pt/download-tiktok-mp3',
+  '/salvar-video-tiktok.html': '/pt/salvar-video-tiktok',
+  '/download-tiktok-mp3.html': '/pt/download-tiktok-mp3',
 };
 
 const NOT_FOUND_HTML = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
@@ -104,15 +109,52 @@ export class Tik2mp4State {
         return doJson({ limited: hits.length > payload.limit });
       }
 
+      /**
+       * 固定窗口配额。返回剩余量与重置时间，便于给 Retry-After。
+       * 用 {c, r} 存计数，比时间戳数组省存储，且窗口结束后自动重置。
+       */
+      case 'quota': {
+        const key = 'q:' + payload.key;
+        const now = Date.now();
+        const cur = await store.get(key);
+        const limit = Number(payload.limit) || 0;
+        const windowMs = Number(payload.windowMs) || 60000;
+
+        if (!cur || cur.r <= now) {
+          const next = { c: 1, r: now + windowMs };
+          await store.put(key, next);
+          return doJson({ limited: false, used: 1, limit, resetAt: next.r });
+        }
+        if (cur.c >= limit) {
+          return doJson({ limited: true, used: cur.c, limit, resetAt: cur.r });
+        }
+        cur.c += 1;
+        await store.put(key, cur);
+        return doJson({ limited: false, used: cur.c, limit, resetAt: cur.r });
+      }
+
       case 'stats': {
-        const { keys } = await store.list();
+        const entries = await store.list();
         let media = 0;
         let cache = 0;
-        for (const k of keys) {
-          if (k.name.startsWith('media:')) media++;
-          else if (k.name.startsWith('cache:')) cache++;
+        // list() 返回 Map，直接 for...of 拿到的是 [key, value] 二元组
+        for (const entry of entries) {
+          const name = Array.isArray(entry) ? entry[0] : entry.name;
+          if (!name) continue;
+          if (name.startsWith('media:')) media++;
+          else if (name.startsWith('cache:')) cache++;
         }
         return doJson({ media, cache });
+      }
+
+      case 'getCookie': {
+        const rec = await store.get('auth:cookie');
+        return doJson(rec || null);
+      }
+
+      case 'setCookie': {
+        await store.put('auth:cookie', payload.value);
+        return doJson({ ok: true });
       }
 
       default:
@@ -139,6 +181,68 @@ async function stateCall(env, payload) {
     body: JSON.stringify(payload),
   });
   return res.json();
+}
+
+/* ------------------------------------------------------------------ */
+/* Rate limiting                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 只认 Cloudflare 注入的 cf-connecting-ip。
+ * 不用 X-Forwarded-For：那是请求方可以随便写的，用它做配额等于没有。
+ */
+function clientIp(request) {
+  return request.headers.get('cf-connecting-ip') || 'unknown';
+}
+
+function num(env, name, fallback) {
+  const v = Number(env[name]);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+async function checkQuota(env, key, limit, windowMs) {
+  try {
+    return await stateCall(env, { action: 'quota', key, limit, windowMs });
+  } catch (e) {
+    // 状态服务异常时不阻断业务，只记日志
+    console.error('[quota] state error', String(e && e.message ? e.message : e));
+    return { limited: false };
+  }
+}
+
+/**
+ * 来源校验（可选）。开启后只接受白名单内站点发起的浏览器请求，
+ * 挡住别的站直接嵌你的接口。挡不住脚本，脚本本来就不用带来源。
+ */
+function originAllowed(request, env) {
+  if (String(env.ENFORCE_ORIGIN || 'false') !== 'true') return true;
+  const src = request.headers.get('Origin') || request.headers.get('Referer') || '';
+  if (!src) return true;
+  try {
+    const host = new URL(src).host;
+    const allow = String(env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return allow.includes(host);
+  } catch {
+    return false;
+  }
+}
+
+function tooMany(result, message) {  const retry = result && result.resetAt ? Math.max(1, Math.ceil((result.resetAt - Date.now()) / 1000)) : 60;
+  return new Response(
+    JSON.stringify({ ok: false, error: 'rate_limited', message, retryAfter: retry }),
+    {
+      status: 429,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Retry-After': String(retry),
+        ...CORS,
+      },
+    }
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -220,6 +324,193 @@ async function fetchWithTimeout(url, options, timeoutMs) {
 /* ------------------------------------------------------------------ */
 /* Upstream + result builder                                           */
 /* ------------------------------------------------------------------ */
+
+const COOKIE_TTL = 7 * 24 * 60 * 60 * 1000;
+
+function pickSetCookie(res) {
+  try {
+    if (!res || !res.headers) return [];
+    const multi = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+    if (multi && multi.length) return multi;
+    const single = res.headers.get('set-cookie');
+    return single ? [single] : [];
+  } catch {
+    return [];
+  }
+}
+
+function mergeCookieString(prev, list) {
+  const jar = {};
+  for (const c of list) {
+    const kv = String(c).split(';')[0];
+    const i = kv.indexOf('=');
+    if (i > 0) jar[kv.slice(0, i).trim()] = kv.slice(i + 1).trim();
+  }
+  if (prev) {
+    for (const p of prev.split('; ')) {
+      const i = p.indexOf('=');
+      if (i > 0) {
+        const k = p.slice(0, i);
+        if (!jar[k]) jar[k] = p.slice(i + 1);
+      }
+    }
+  }
+  return Object.entries(jar)
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+/**
+ * 会话 cookie。
+ * 媒体文件由源站 CDN 校验，必须与解析页面属于同一会话，
+ * 否则一律 403（只带 UA/Referer 不够）。
+ */
+async function ensureCookies(env, force = false) {
+  if (!force) {
+    const rec = await stateCall(env, { action: 'getCookie' }).catch(() => null);
+    if (rec && rec.str && Date.now() - rec.at < COOKIE_TTL) return rec.str;
+  }
+
+  const home = await fetchWithTimeout('https://www.tiktok.com/', {
+    headers: { 'User-Agent': env.UA, 'Accept-Language': 'en-US,en;q=0.9' },
+    redirect: 'follow',
+  }, 20000);
+
+  const list = pickSetCookie(home);
+  if (!list.length) return null;
+
+  const prev = await stateCall(env, { action: 'getCookie' }).catch(() => null);
+  const str = mergeCookieString(prev && prev.str, list);
+  if (!str) return null;
+
+  await stateCall(env, { action: 'setCookie', value: { str, at: Date.now() } }).catch(() => {});
+  return str;
+}
+
+async function refreshCookies(env, res) {
+  try {
+    const list = pickSetCookie(res);
+    if (!list.length) return;
+    const prev = await stateCall(env, { action: 'getCookie' }).catch(() => null);
+    const str = mergeCookieString(prev && prev.str, list);
+    if (str) await stateCall(env, { action: 'setCookie', value: { str, at: Date.now() } }).catch(() => {});
+  } catch {
+    /* ignore */
+  }
+}
+
+function parseUniversal(html) {
+  const m = html.match(/<script[^>]+id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!m) return null;
+  try {
+    return JSON.parse(m[1]);
+  } catch {
+    return null;
+  }
+}
+
+function resolutionOf(gear) {
+  const m = String(gear || '').match(/(\d{3,4})/);
+  return m ? Number(m[1]) : 0;
+}
+
+/**
+ * 直连解析：读页面内嵌数据，不依赖任何第三方额度与签名。
+ * 返回值刻意对齐上游字段名，这样 buildInfo() 一行都不用改。
+ */
+async function parseByPage(env, tiktokUrl) {
+  const cookies = await ensureCookies(env);
+
+  const headers = {
+    'User-Agent': env.UA,
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Cache-Control': 'no-cache',
+  };
+  if (cookies) headers.Cookie = cookies;
+
+  // 加随机参数，避免命中边缘缓存（缓存页不带 set-cookie，会造成会话错配）
+  const sep = tiktokUrl.includes('?') ? '&' : '?';
+  const res = await fetchWithTimeout(
+    tiktokUrl + sep + '_r=' + Date.now().toString(36),
+    { headers },
+    25000
+  );
+
+  const html = await res.text();
+  await refreshCookies(env, res);
+
+  console.log('[resolve] self', new URL(tiktokUrl).pathname.slice(0, 40), 'status=' + res.status, 'cookie=' + !!cookies, 'len=' + html.length);
+
+  if (html.includes('id="cs"') || html.includes('Just a moment')) {
+    throw new Error('waf_challenge');
+  }
+
+  const data = parseUniversal(html);
+  const scope = (data && data.__DEFAULT_SCOPE__) || {};
+  const vd = scope['webapp.video-detail'] || scope['webapp.reflow.video.detail'];
+  if (!vd || (vd.statusCode && vd.statusCode !== 0)) throw new Error('detail_missing');
+
+  const item = vd.itemInfo && vd.itemInfo.itemStruct;
+  if (!item) throw new Error('item_missing');
+
+  const v = item.video || {};
+  const author = item.author || {};
+  const music = item.music || {};
+
+  const images = ((item.imagePost && item.imagePost.images) || [])
+    .map((x) => (x.displayImage && x.displayImage.url) || (x.ownerWatermarkImage && x.ownerWatermarkImage.url) || '')
+    .filter(Boolean);
+
+  const variants = ((v.bitrateInfo || []) || [])
+    .map((x) => ({
+      gear: x.GearName,
+      res: resolutionOf(x.GearName) || (x.PlayAddr && x.PlayAddr.Height) || 0,
+      url: (x.PlayAddr && x.PlayAddr.UrlList && x.PlayAddr.UrlList[0]) || '',
+    }))
+    .filter((x) => x.url)
+    .sort((a, b) => b.res - a.res);
+
+  const hd = variants.length ? variants[0].url : v.playAddr || '';
+  const sd = variants.length ? variants[variants.length - 1].url : v.playAddr || '';
+
+  if (!hd && !images.length) throw new Error('no_media_found');
+
+  return {
+    id: item.id || '',
+    title: item.desc || '',
+    cover: v.cover || v.originCover || '',
+    duration: Number(v.duration) || 0,
+    create_time: Number(item.createTime) || 0,
+    author: {
+      unique_id: author.uniqueId || '',
+      nickname: author.nickname || '',
+      avatar: author.avatarThumb || author.avatarMedium || '',
+    },
+    music_info: {
+      title: music.title || '',
+      play: music.playUrl || '',
+    },
+    play: sd,
+    hdplay: hd,
+    size: 0,
+    hd_size: 0,
+    images,
+  };
+}
+
+async function resolveMedia(env, tiktokUrl) {
+  try {
+    const self = await parseByPage(env, tiktokUrl);
+    if (self) return self;
+  } catch (e) {
+    console.error('[parse] self failed', String(e && e.message ? e.message : e));
+  }
+
+  if (String(env.ENABLE_UPSTREAM_FALLBACK || 'false') === 'true') {
+    return await callUpstream(env, tiktokUrl);
+  }
+  throw new Error('resolve_failed');
+}
 
 async function callUpstream(env, tiktokUrl) {
   const target = env.UPSTREAM_API + '?url=' + encodeURIComponent(tiktokUrl) + '&hd=1';
@@ -324,20 +615,7 @@ async function buildInfo(env, d) {
 /* ------------------------------------------------------------------ */
 
 async function handleInfo(request, env) {
-  const ip =
-    request.headers.get('cf-connecting-ip') ||
-    (request.headers.get('x-forwarded-for') || '').split(',')[0].trim() ||
-    'unknown';
-
-  const { limited } = await stateCall(env, {
-    action: 'rateLimit',
-    ip,
-    limit: 20,
-    windowMs: 60 * 1000,
-  });
-  if (limited) {
-    return json({ ok: false, error: 'rate_limited', message: 'Muitas solicitações. Aguarde um minuto.' }, 429);
-  }
+  const ip = clientIp(request);
 
   let body;
   try {
@@ -353,11 +631,31 @@ async function handleInfo(request, env) {
     return json({ ok: false, error: 'invalid_url', message: 'Cole um link válido do TikTok.' }, 400);
   }
 
-  const cached = await stateCall(env, { action: 'getCache', key: url });
+  // 缓存命中不消耗配额：成本几乎为零，没必要为难正常用户
+  const cached = await stateCall(env, { action: 'getCache', key: url }).catch(() => null);
   if (cached) return json({ ok: true, cached: true, result: cached });
 
+  // 单 IP 分钟级
+  const perMin = await checkQuota(env, `info:m:${ip}`, num(env, 'INFO_PER_MIN', 12), 60 * 1000);
+  if (perMin.limited) {
+    return tooMany(perMin, 'Muitas solicitações em pouco tempo. Aguarde um instante.');
+  }
+
+  // 单 IP 日额度
+  const perDay = await checkQuota(env, `info:d:${ip}:${new Date().toISOString().slice(0, 10)}`, num(env, 'INFO_PER_DAY', 60), 24 * 60 * 60 * 1000);
+  if (perDay.limited) {
+    return tooMany(perDay, 'Você atingiu o limite diário. Volte amanhã.');
+  }
+
+  // 全站日预算：拦住换 IP 的分布式刷量
+  const globalDay = await checkQuota(env, `info:g:${new Date().toISOString().slice(0, 10)}`, num(env, 'GLOBAL_PER_DAY', 5000), 24 * 60 * 60 * 1000);
+  if (globalDay.limited) {
+    console.error('[quota] global daily budget exhausted');
+    return tooMany(globalDay, 'Serviço temporariamente indisponível. Tente novamente mais tarde.');
+  }
+
   try {
-    const raw = await callUpstream(env, url);
+    const raw = await resolveMedia(env, url);
     const data = await buildInfo(env, raw);
     await stateCall(env, {
       action: 'setCache',
@@ -378,6 +676,19 @@ async function handleInfo(request, env) {
 }
 
 async function handleDownload(request, env, id) {
+  const ip = clientIp(request);
+  const today = new Date().toISOString().slice(0, 10);
+
+  // 票据本身就是随机串，猜不到；这里挡的是拿着有效票据成批拉取
+  const perMin = await checkQuota(env, `dl:m:${ip}`, num(env, 'DL_PER_MIN', 60), 60 * 1000);
+  if (perMin.limited) {
+    return tooMany(perMin, 'Muitos downloads em pouco tempo. Aguarde um instante.');
+  }
+  const perDay = await checkQuota(env, `dl:d:${ip}:${today}`, num(env, 'DL_PER_DAY', 400), 24 * 60 * 60 * 1000);
+  if (perDay.limited) {
+    return tooMany(perDay, 'Você atingiu o limite diário de downloads.');
+  }
+
   const media = await stateCall(env, { action: 'getMedia', id });
   if (!media) {
     return json({ ok: false, error: 'expired', message: 'Link expirado. Processe novamente.' }, 404);
@@ -385,9 +696,18 @@ async function handleDownload(request, env, id) {
 
   let upstream;
   try {
-    upstream = await fetchWithTimeout(media.url, {
-      headers: { 'User-Agent': env.UA, Referer: 'https://www.tiktok.com/' },
-    }, 180000);
+    const reqHeaders = {
+      'User-Agent': env.UA,
+      Referer: 'https://www.tiktok.com/',
+      Accept: '*/*',
+    };
+    // 源站 CDN 会校验会话，缺 cookie 直接 403
+    const cookies = await ensureCookies(env);
+    if (cookies) reqHeaders.Cookie = cookies;
+    const range = request.headers.get('Range');
+    if (range) reqHeaders.Range = range;
+
+    upstream = await fetchWithTimeout(media.url, { headers: reqHeaders }, 180000);
   } catch (e) {
     console.error('[dl] fetch failed', media.url.slice(0, 80), e.message);
     return json({ ok: false, error: 'fetch_failed' }, 502);
@@ -423,8 +743,11 @@ async function handleDownload(request, env, id) {
   };
   const len = upstream.headers.get('content-length');
   if (len) headers['Content-Length'] = len;
+  const contentRange = upstream.headers.get('content-range');
+  if (contentRange) headers['Content-Range'] = contentRange;
+  if (upstream.status === 206) headers['Accept-Ranges'] = 'bytes';
 
-  return new Response(upstream.body, { status: 200, headers });
+  return new Response(upstream.body, { status: upstream.status === 206 ? 206 : 200, headers });
 }
 
 async function serveAsset(request, env, pathname) {
@@ -458,15 +781,27 @@ async function serveAsset(request, env, pathname) {
 
 export default {
   async fetch(request, env) {
+    let url;
     let pathname;
     try {
-      pathname = new URL(request.url).pathname;
+      url = new URL(request.url);
+      pathname = url.pathname;
     } catch {
       return new Response('Bad request', { status: 400 });
     }
 
+    // 统一到 HTTPS（本地开发放行）
+    if (url.protocol === 'http:' && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(url.host)) {
+      url.protocol = 'https:';
+      return Response.redirect(url.toString(), 301);
+    }
+
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS });
+    }
+
+    if (pathname.startsWith('/api/') && !originAllowed(request, env)) {
+      return json({ ok: false, error: 'origin_not_allowed' }, 403);
     }
 
     if (pathname === '/api/info' && request.method === 'POST') {

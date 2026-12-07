@@ -1,0 +1,36 @@
+name = "mp4-saver-staging"
+main = "src/worker.js"
+compatibility_date = "2026-12-06"
+compatibility_flags = ["nodejs_compat"]
+
+account_id = "fb38aa3e01c30d914f672bd71bc2c808"
+
+workers_dev = true
+
+[vars]
+ENABLE_UPSTREAM_FALLBACK = "false"
+UPSTREAM_API = "https://www.tikwm.com/api/"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+
+# 与生产一致的阈值
+INFO_PER_MIN = "12"
+INFO_PER_DAY = "60"
+DL_PER_MIN = "60"
+DL_PER_DAY = "400"
+GLOBAL_PER_DAY = "5000"
+
+ENFORCE_ORIGIN = "false"
+ALLOWED_ORIGINS = "mp4-saver-staging.nathon-wang713.workers.dev"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[durable_objects.bindings]]
+name = "STATE"
+class_name = "Tik2mp4State"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Tik2mp4State"]

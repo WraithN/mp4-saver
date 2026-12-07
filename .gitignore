@@ -7,3 +7,5 @@ shot_*.png
 tik2mp4.zip
 dist/
 .wrangler/
+
+tail.log

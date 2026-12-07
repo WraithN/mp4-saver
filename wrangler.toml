@@ -6,12 +6,27 @@ compatibility_flags = ["nodejs_compat"]
 account_id = "fb38aa3e01c30d914f672bd71bc2c808"
 
 routes = [
-  { pattern = "www.tik2mp4.com/*", zone_name = "tik2mp4.com" }
+  { pattern = "www.tik2mp4.com/*", zone_name = "tik2mp4.com" },
+  # 站点地图与 canonical 用的是裸域，必须同时挂上，否则 522
+  { pattern = "tik2mp4.com/*", zone_name = "tik2mp4.com" }
 ]
 
 [vars]
+# 自解析为主路；下面这个开关只在自解析失败时才启用第三方兜底
+ENABLE_UPSTREAM_FALLBACK = "false"
 UPSTREAM_API = "https://www.tikwm.com/api/"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+
+# 配额（每 IP / 全站）
+INFO_PER_MIN = "12"
+INFO_PER_DAY = "60"
+DL_PER_MIN = "60"
+DL_PER_DAY = "400"
+GLOBAL_PER_DAY = "5000"
+
+# 来源白名单（默认关闭，开启需同时填 ALLOWED_ORIGINS）
+ENFORCE_ORIGIN = "false"
+ALLOWED_ORIGINS = "tik2mp4.com,www.tik2mp4.com"
 
 [assets]
 directory = "./public"
