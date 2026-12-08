@@ -56,6 +56,9 @@ body[data-page="salvar"]::after{background:var(--accent);opacity:.10}
 body[data-page="mp3"]::before{background:var(--violet);opacity:.17}
 body[data-page="mp3"]::after{background:var(--cyan);opacity:.10}
 
+body[data-page="foto"]::before{background:#ff9a3c;opacity:.15}
+body[data-page="foto"]::after{background:var(--cyan);opacity:.10}
+
 .wrap{max-width:1080px;margin:0 auto;padding:0 24px;position:relative;z-index:1}
 .wrap-narrow{max-width:820px;margin:0 auto;padding:0 24px;position:relative;z-index:1}
 
@@ -565,6 +568,9 @@ body[data-page="salvar"] .prose a{text-decoration-color:rgba(37,224,200,.5)}
 body[data-page="salvar"] .prose a:hover{color:#25e0c8;text-decoration-color:#25e0c8}
 body[data-page="mp3"] .prose a{text-decoration-color:rgba(160,120,255,.55)}
 body[data-page="mp3"] .prose a:hover{color:#a078ff;text-decoration-color:#a078ff}
+body[data-page="foto"] .prose a{text-decoration-color:rgba(255,154,60,.55)}
+body[data-page="foto"] .prose a:hover{color:#ff9a3c;text-decoration-color:#ff9a3c}
+body[data-page="foto"] .prose li::before{background:#ff9a3c}
 
 /* FAQ */
 .faq-list{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:10px}

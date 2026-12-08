@@ -16,6 +16,7 @@ const PAGE_ROUTES = {
   '/': 'index.html',
   '/pt/salvar-video-tiktok': 'pt/salvar-video-tiktok.html',
   '/pt/download-tiktok-mp3': 'pt/download-tiktok-mp3.html',
+  '/pt/baixar-foto-tiktok': 'pt/baixar-foto-tiktok.html',
 };
 
 const LEGACY_REDIRECTS = {
