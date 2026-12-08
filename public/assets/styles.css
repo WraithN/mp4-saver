@@ -548,6 +548,24 @@ body[data-page="mp3"] .prose li::before{background:var(--violet)}
 
 .prose strong{color:var(--text);font-weight:600}
 
+/* 正文内的锚文本链接 */
+.prose a,.features a,.faq-list .answer a,.step a{
+  color:var(--text);
+  text-decoration:underline;
+  text-decoration-color:rgba(255,59,92,.55);
+  text-underline-offset:3px;
+  text-decoration-thickness:1px;
+  transition:color .15s ease,text-decoration-color .15s ease;
+}
+.prose a:hover,.features a:hover,.faq-list .answer a:hover,.step a:hover{
+  color:var(--accent);
+  text-decoration-color:var(--accent);
+}
+body[data-page="salvar"] .prose a{text-decoration-color:rgba(37,224,200,.5)}
+body[data-page="salvar"] .prose a:hover{color:#25e0c8;text-decoration-color:#25e0c8}
+body[data-page="mp3"] .prose a{text-decoration-color:rgba(160,120,255,.55)}
+body[data-page="mp3"] .prose a:hover{color:#a078ff;text-decoration-color:#a078ff}
+
 /* FAQ */
 .faq-list{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
 details{
