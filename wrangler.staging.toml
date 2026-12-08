@@ -7,6 +7,10 @@ account_id = "fb38aa3e01c30d914f672bd71bc2c808"
 
 workers_dev = true
 
+[[routes]]
+pattern = "staging.tik2mp4.com"
+custom_domain = true
+
 [vars]
 ENABLE_UPSTREAM_FALLBACK = "false"
 UPSTREAM_API = "https://www.tikwm.com/api/"
@@ -20,7 +24,7 @@ DL_PER_DAY = "400"
 GLOBAL_PER_DAY = "5000"
 
 ENFORCE_ORIGIN = "false"
-ALLOWED_ORIGINS = "mp4-saver-staging.nathon-wang713.workers.dev"
+ALLOWED_ORIGINS = "mp4-saver-staging.nathon-wang713.workers.dev,staging.tik2mp4.com"
 
 [assets]
 directory = "./public"
@@ -34,3 +38,4 @@ class_name = "Tik2mp4State"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Tik2mp4State"]
+

@@ -808,6 +808,13 @@ async function serveAsset(request, env, pathname) {
   // clean URL, so always forward the original request path.
   const res = await env.ASSETS.fetch(request);
   if (res.status === 404) return notFound();
+
+  // 版本化静态资源（?v=N 变动即新 URL）可长期强缓存；HTML 保持每次回源校验。
+  if (res.ok && /^\/(assets|fonts)\//.test(pathname)) {
+    const out = new Response(res.body, res);
+    out.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    return out;
+  }
   return res;
 }
 
