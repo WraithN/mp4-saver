@@ -429,37 +429,67 @@ async function parseByPage(env, tiktokUrl) {
   };
   if (cookies) headers.Cookie = cookies;
 
-  // 加随机参数，避免命中边缘缓存（缓存页不带 set-cookie，会造成会话错配）
-  const sep = tiktokUrl.includes('?') ? '&' : '?';
-  const res = await fetchWithTimeout(
-    tiktokUrl + sep + '_r=' + Date.now().toString(36),
-    { headers },
-    25000
-  );
+  // 图片帖的 /photo/ 页面不给 SSR 详情，直接用 /video/ 路径取
+  const candidates = tiktokUrl.includes('/photo/')
+    ? [tiktokUrl.replace('/photo/', '/video/'), tiktokUrl]
+    : [tiktokUrl];
 
-  const html = await res.text();
-  await refreshCookies(env, res);
+  const diag = [];
+  let item = null;
 
-  console.log('[resolve] self', new URL(tiktokUrl).pathname.slice(0, 40), 'status=' + res.status, 'cookie=' + !!cookies, 'len=' + html.length);
+  for (const candidate of candidates) {
+    // 加随机参数，避免命中边缘缓存（缓存页不带 set-cookie，会造成会话错配）
+    const sep = candidate.includes('?') ? '&' : '?';
+    const res = await fetchWithTimeout(
+      candidate + sep + '_r=' + Date.now().toString(36),
+      { headers },
+      25000
+    );
 
-  if (html.includes('id="cs"') || html.includes('Just a moment')) {
-    throw new Error('waf_challenge');
+    const html = await res.text();
+    await refreshCookies(env, res);
+
+    console.log('[resolve] self', new URL(candidate).pathname.slice(0, 40), 'status=' + res.status, 'cookie=' + !!cookies, 'len=' + html.length);
+
+    if (html.includes('id="cs"') || html.includes('Just a moment')) {
+      throw new Error('waf_challenge');
+    }
+
+    const data = parseUniversal(html);
+    const scope = (data && data.__DEFAULT_SCOPE__) || {};
+    const vd = scope['webapp.video-detail'] || scope['webapp.reflow.video.detail'];
+
+    diag.push(
+      new URL(candidate).pathname.slice(-12) + '=' + Object.keys(scope).join('|') + '/st' + res.status
+    );
+
+    if (vd && (!vd.statusCode || vd.statusCode === 0) && vd.itemInfo && vd.itemInfo.itemStruct) {
+      item = vd.itemInfo.itemStruct;
+      break;
+    }
   }
 
-  const data = parseUniversal(html);
-  const scope = (data && data.__DEFAULT_SCOPE__) || {};
-  const vd = scope['webapp.video-detail'] || scope['webapp.reflow.video.detail'];
-  if (!vd || (vd.statusCode && vd.statusCode !== 0)) throw new Error('detail_missing');
+  if (!item) throw new Error('detail_missing');
 
-  const item = vd.itemInfo && vd.itemInfo.itemStruct;
-  if (!item) throw new Error('item_missing');
+  console.log('[resolve] picked', diag.join(' ;; '));
 
   const v = item.video || {};
   const author = item.author || {};
   const music = item.music || {};
 
+  const imagePost = item.imagePost || {};
   const images = ((item.imagePost && item.imagePost.images) || [])
-    .map((x) => (x.displayImage && x.displayImage.url) || (x.ownerWatermarkImage && x.ownerWatermarkImage.url) || '')
+    .map((x) => {
+      const u = x.imageURL || {};
+      const list = Array.isArray(u.urlList) ? u.urlList : [];
+      return (
+        list[0] ||
+        u.url ||
+        (x.displayImage && x.displayImage.url) ||
+        (x.ownerWatermarkImage && x.ownerWatermarkImage.url) ||
+        ''
+      );
+    })
     .filter(Boolean);
 
   const variants = ((v.bitrateInfo || []) || [])
@@ -474,12 +504,14 @@ async function parseByPage(env, tiktokUrl) {
   const hd = variants.length ? variants[0].url : v.playAddr || '';
   const sd = variants.length ? variants[variants.length - 1].url : v.playAddr || '';
 
-  if (!hd && !images.length) throw new Error('no_media_found');
+  if (!hd && !images.length) {
+    throw new Error('no_media_found');
+  }
 
   return {
     id: item.id || '',
     title: item.desc || '',
-    cover: v.cover || v.originCover || '',
+    cover: v.cover || v.originCover || imagePost.cover || images[0] || '',
     duration: Number(v.duration) || 0,
     create_time: Number(item.createTime) || 0,
     author: {
@@ -500,16 +532,19 @@ async function parseByPage(env, tiktokUrl) {
 }
 
 async function resolveMedia(env, tiktokUrl) {
+  let lastErr = '';
   try {
     const self = await parseByPage(env, tiktokUrl);
     if (self) return self;
   } catch (e) {
-    console.error('[parse] self failed', String(e && e.message ? e.message : e));
+    lastErr = String(e && e.message ? e.message : e);
+    console.error('[parse] self failed', lastErr);
   }
 
   if (String(env.ENABLE_UPSTREAM_FALLBACK || 'false') === 'true') {
     return await callUpstream(env, tiktokUrl);
   }
+  // 细节只进日志，不回给客户端
   throw new Error('resolve_failed');
 }
 
